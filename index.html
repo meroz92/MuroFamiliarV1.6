@@ -37,7 +37,7 @@ input[type=checkbox]{width:20px;height:20px;flex:none}label{display:block;font-s
 .rimg{width:100%;max-height:230px;object-fit:cover;border-radius:12px;margin-bottom:8px}.rv h2{margin:4px 0}.rv .rm{color:var(--m);margin:0 0 6px}.rv h4{margin:14px 0 4px}.rv ul,.rv ol{padding-left:22px;margin:0;line-height:1.7}.rv li{padding:2px 0}
 .ti{position:relative}.ti .dl{position:absolute;top:4px;right:4px;background:#000a;color:#fff;border:0;border-radius:8px;padding:3px 7px;font-size:14px}
 </style></head><body>
-<header><h1 id="ti">Nuestro Hogar</h1><span id="st" onclick="sync()"></span></header>
+<header><h1 id="ti">Nuestro Hogar</h1><span id="st" onclick="pill()"></span></header>
 <main id="v"></main><nav id="nav"></nav><div id="modal"></div><div id="toast"></div>
 <script>
 'use strict';
@@ -93,7 +93,7 @@ function dleft(x){const o=occ(sp(x),today());if(!o)return '';const n=Math.round(
 const L=m=>DB.data[m]||(DB.data[m]=[]);
 function onDay(d){return[...L('events').filter(e=>occ(e,d)===d).map(e=>({...e,k:'e'})),...L('special').filter(e=>occ(sp(e),d)===d).map(e=>({...e,k:'s'}))]}
 /* ============ CRUD + COLA DE SINCRONIZACIÓN ============ */
-function enq(op,m,rec){DB.q=DB.q.filter(o=>!(o.id===rec.id&&o.sheet===M[m].s));DB.q.push({op,sheet:M[m].s,id:rec.id,rec:op==='delete'?null:rec,t:Date.now()})}
+function enq(op,m,rec){fbq(op,m,rec);if(!Sync.c())return;DB.q=DB.q.filter(o=>!(o.id===rec.id&&o.sheet===M[m].s));DB.q.push({op,sheet:M[m].s,id:rec.id,rec:op==='delete'?null:rec,t:Date.now()});clearTimeout(enq.t);enq.t=setTimeout(()=>sync(1),3000)}
 function upsert(m,rec){const l=L(m),i=l.findIndex(x=>x.id===rec.id),now=new Date().toISOString();let r=rec;
  if(i<0){rec.created=now;rec.by=DB.me;l.push(rec)}else r=Object.assign(l[i],rec);r.updated=now;enq('upsert',m,r);save();return r}
 async function del(m,id){const x=L(m).find(a=>a.id===id),dr=Object.values(x.files||{}).some(f=>f.driveId);if(!confirm('¿Eliminar este registro?'+(dr?' El archivo también se enviará a la papelera de Drive al sincronizar.':'')+' No se puede deshacer.'))return;
@@ -126,7 +126,7 @@ const Sync={c(){const c=DB.int.sheets||{};return c.on&&c.url&&c.token?c:null},
  async call(op,p){const c=this.c();if(!c)throw Error('Pendiente de configurar (Configuración > Integraciones)');
   const r=await fetch(c.url,{method:'POST',body:JSON.stringify(Object.assign({token:c.token,sheetId:c.sheetId,op,me:DB.me,meName:uName(DB.me)},p))});if(!r.ok)throw Error('HTTP '+r.status);const j=await r.json();if(!j.ok)throw Error(j.error||'Error del servicio');return j},
  async push(){const ops=DB.q.slice();if(!ops.length)return;
-  for(const o of ops)if(o.rec&&o.rec.files)for(const k in o.rec.files){const f=o.rec.files[k];if(!f.driveId&&Drive.on()){const b=await IDB.get(o.id+':'+k);if(b){f.driveId=(await Drive.upload(b,f.name,o.sheet)).fileId;const lr=Object.values(DB.data).flat().find(a=>a.id===o.id);if(lr&&lr.files&&lr.files[k])lr.files[k].driveId=f.driveId}}}
+  for(const o of ops)if(o.rec&&o.rec.files)for(const k in o.rec.files){const f=o.rec.files[k];if(!f.driveId&&Drive.on()){const b=await IDB.get(o.id+':'+k);if(b){f.driveId=(await Drive.upload(b,f.name,o.sheet)).fileId;const lr=Object.values(DB.data).flat().find(a=>a.id===o.id);if(lr&&lr.files&&lr.files[k]){lr.files[k].driveId=f.driveId;const mk=Object.keys(M).find(q=>L(q).includes(lr));if(mk)fbq('upsert',mk,lr)}}}}
   const j=await this.call('batch',{ops:ops.map(o=>({op:o.op,sheet:o.sheet,id:o.id,record:o.rec}))});this.note=j.notifyError||'';DB.q=DB.q.filter(o=>!ops.includes(o));ops.forEach(o=>{if(o.op==='upsert')DB.known[o.id]=1;else delete DB.known[o.id]});DB.last=new Date().toISOString();save()},
  async pull(){const j=await this.call('pullAll',{});for(const m in M){const rs=(j.data||{})[M[m].s];if(!rs)continue;rs.forEach(r=>{DB.known[r.id]=1;const l=L(m),i=l.findIndex(a=>a.id===r.id);if(DB.q.some(o=>o.id===r.id))return;if(i<0)l.push(r);else if((r.updated||'')>(l[i].updated||''))l[i]=Object.assign(l[i],r)});const ids=new Set(rs.map(r=>r.id));DB.data[m]=L(m).filter(a=>ids.has(a.id)||!DB.known[a.id]||DB.q.some(o=>o.id===a.id))}DB.last=new Date().toISOString();save()}};
 const Drive={on(){const c=DB.int.drive;return Sync.c()&&c&&c.on&&c.folderId},
@@ -139,9 +139,43 @@ async function regDevice(force){if(!Sync.c())return;
  if(!i||!i.oneSignalUserId){if(force)throw Error('Este teléfono aún no está suscrito: acepta el permiso de notificaciones');return}
  const k=DB.me+':'+i.oneSignalUserId;if(!force&&DB.dev===k)return;
  await Sync.call('registerDevice',{user:DB.me,name:uName(DB.me),subId:i.oneSignalUserId});DB.dev=k;save()}
-async function sync(){if(!Sync.c())return toast('Modo local: configura Apps Script para sincronizar');
- try{toast('Sincronizando…');enqAll();save();await Sync.push();await Sync.pull();toast(Sync.note?'Sincronizado, pero el aviso falló: '+Sync.note.slice(0,90):'Sincronizado');regDevice().catch(()=>{});render()}catch(e){toast('Falló la sincronización: '+e.message)}}
-function status(){const e=$('#st');if(!e)return;const c=Sync.c();e.textContent=!c?'📱 Solo en este dispositivo':DB.q.length?'⏳ '+DB.q.length+' pendientes':DB.last?'✔ Sincronizado '+new Date(DB.last).toLocaleTimeString('es-MX',{hour:'2-digit',minute:'2-digit'}):'☁ Sin sincronizar';e.className=!c?'':(DB.q.length||!DB.last)?'r':'g'}
+/* ============ NUBE EN VIVO: Firebase Firestore (opcional). Google Sheets queda como respaldo ============ */
+const fbOn=()=>{const c=DB.int.firebase;return!!(c&&c.on&&c.cfg)};
+const fbq=(op,m,rec)=>{if(!fbOn())return;if(FB.ready)FB[op==='delete'?'del':'set'](m,rec);else{DB.fq=(DB.fq||[]).filter(o=>o.id!==rec.id);DB.fq.push({op,m,id:rec.id,rec:op==='delete'?null:rec})}};
+function parseCfg(t){t=String(t||'');t=t.slice(t.indexOf('{'),t.lastIndexOf('}')+1).replace(/([{,]\s*)([A-Za-z_]\w*)\s*:/g,'$1"$2":').replace(/,\s*}/g,'}');return JSON.parse(t)}
+const FB={ready:false,busy:false,need:false,err:'',pend:{},first:{},
+ async connect(force){if(this.ready||this.busy||!fbOn())return;this.busy=true;this.err='';status();
+  try{let cfg;try{cfg=parseCfg(DB.int.firebase.cfg)}catch(e){throw Error('La configuración de Firebase no es válida')}
+   const B='https://www.gstatic.com/firebasejs/10.14.1/';let A,F,Au;
+   try{[A,F,Au]=await Promise.all([import(B+'firebase-app.js'),import(B+'firebase-firestore.js'),import(B+'firebase-auth.js')])}catch(e){throw Error('No se pudo cargar Firebase (¿sin internet?)')}
+   this.F=F;const app=A.getApps().length?A.getApp():A.initializeApp(cfg);
+   if(!this.db){try{this.db=F.initializeFirestore(app,{localCache:F.persistentLocalCache()})}catch(e){this.db=F.getFirestore(app)}}
+   const au=Au.getAuth(app),u=await new Promise(r=>{const o=Au.onAuthStateChanged(au,x=>{o();r(x)})});
+   if(!u){if(!force){this.need=true;return}const em=(DB.int.firebase.email||'').trim();if(!em)throw Error('Escribe el correo de este teléfono');const pw=prompt('Contraseña de '+em);if(!pw)throw Error('Inicio de sesión cancelado');
+    try{await Au.signInWithEmailAndPassword(au,em,pw)}catch(e){throw Error(e.code==='auth/network-request-failed'?'Sin conexión':'Correo o contraseña incorrectos')}}
+   this.need=false;
+   this.up=!DB.fbMig&&Object.values(DB.data).flat().length>0&&confirm('Primera conexión a la nube.\n\nAceptar: subir los datos de este teléfono.\nCancelar: usar solo lo que ya esté en la nube (se reemplazan los de este teléfono).');
+   this.ready=true;(DB.fq||[]).forEach(o=>o.op==='delete'?this.del(o.m,{id:o.id}):this.set(o.m,o.rec));DB.fq=[];
+   for(const m in M)F.onSnapshot(F.collection(this.db,'hogar_'+m),{includeMetadataChanges:true},x=>this.snap(m,x),e=>{this.err=e.code==='permission-denied'?'Sin permiso: revisa las reglas de Firestore':e.message;status()})}
+  catch(e){this.err=e.message}finally{this.busy=false;status()}
+  if(force&&this.err)throw Error(this.err)},
+ set(m,r){if(!this.ready)return;const o=JSON.parse(JSON.stringify(r));this.F.setDoc(this.F.doc(this.db,'hogar_'+m,o.id),o).catch(e=>toast('Nube: '+e.message))},
+ del(m,r){if(!this.ready)return;this.F.deleteDoc(this.F.doc(this.db,'hogar_'+m,r.id)).catch(e=>toast('Nube: '+e.message))},
+ /* La nube manda: lo que llega reemplaza la copia local (así los borrados del otro teléfono también llegan) */
+ snap(m,x){const rs=x.docs.map(d=>d.data()).sort((a,b)=>(a.created||'')>(b.created||'')?1:-1);this.pend[m]=x.metadata.hasPendingWrites;this.err='';
+  if(!DB.fbMig){if(x.metadata.fromCache)return;
+   if(this.up){const ids=new Set(rs.map(r=>r.id));L(m).filter(r=>!ids.has(r.id)).forEach(r=>{this.set(m,r);rs.push(r)})}
+   this.first[m]=1;if(Object.keys(this.first).length===Object.keys(M).length)DB.fbMig=1}
+  if(JSON.stringify(rs)!==JSON.stringify(L(m))){DB.data[m]=rs;save();render();if(Sync.c()){clearTimeout(enq.t);enq.t=setTimeout(()=>sync(1),5000)}}else status()}};
+function fbStatus(e,c){const off=!navigator.onLine,p=Object.values(FB.pend).some(Boolean);
+ e.textContent=FB.err?'⚠ '+FB.err.slice(0,40):!FB.ready?(FB.busy?'⏳ Conectando…':FB.need?'🔒 Toca para iniciar sesión':'☁ Nube sin conectar'):off?'📴 Sin conexión':p?'⏳ Guardando…':'⚡ En vivo'+(c&&DB.q.length?' · respaldo '+DB.q.length:'');
+ e.className=FB.ready&&!FB.err&&!off&&!p?'g':'r'}
+const pill=()=>{if(fbOn()&&!FB.ready)FB.connect(true).catch(e=>toast(e.message));sync()};
+/* Respaldo en Google Sheets (en segundo plano). Con la nube en vivo activa ya no se lee de Sheets, solo se envía. */
+async function sync(q){if(!Sync.c()){if(!q)toast('Modo local: configura Apps Script para el respaldo');return}
+ const T=m=>{if(!q)toast(m)};
+ try{T('Sincronizando…');enqAll();save();await Sync.push();if(!FB.ready)await Sync.pull();T(Sync.note?'Respaldo listo, pero el aviso falló: '+Sync.note.slice(0,90):'Sincronizado');regDevice().catch(()=>{});if(!q||!FB.ready)render()}catch(e){T('Falló la sincronización: '+e.message)}}
+function status(){const e=$('#st');if(!e)return;const c=Sync.c();if(fbOn()){fbStatus(e,c);return}e.textContent=!c?'📱 Solo en este dispositivo':DB.q.length?'⏳ '+DB.q.length+' pendientes':DB.last?'✔ Sincronizado '+new Date(DB.last).toLocaleTimeString('es-MX',{hour:'2-digit',minute:'2-digit'}):'☁ Sin sincronizar';e.className=!c?'':(DB.q.length||!DB.last)?'r':'g'}
 /* ============ VISTAS ============ */
 const S={v:'home',cal:{y:new Date().getFullYear(),m:new Date().getMonth(),sel:today(),mode:'Mes'},tf:'Todas',hf:'all',ts:'Pendientes',list:'',hist:0,mo:today().slice(0,7),wk:0};
 const NAV=[['home','🏠','Inicio'],['cal','📅','Agenda'],['tasks','✅','Tareas'],['shop','🛒','Compras'],['exp','💰','Gastos'],['more','☰','Más']];
@@ -209,12 +243,13 @@ cfg(){return`<h2>Ajustes</h2>${DB.users.map((u,i)=>`<div class="box"><b>Integran
  <label>Tema<select onchange="DB.dark=this.value==='auto'?null:this.value==='d';save();theme()"><option value="auto">Automático</option><option value="l" ${DB.dark===false?'selected':''}>Claro</option><option value="d" ${DB.dark?'selected':''}>Oscuro</option></select></label></div>
  <div class="box"><b>Colores del inicio</b><small style="display:block;color:var(--m)">Encabezado y fondo de cada sección</small>${SEC.map(([k,n])=>`<div class="row" style="margin:6px 0"><span class="sp">${n}</span><input type="color" style="width:46px;padding:2px" title="Encabezado" value="${DB.hc[k]||'#6b7280'}" onchange="DB.hc['${k}']=this.value;save()"><input type="color" style="width:46px;padding:2px" title="Fondo" value="${DB.bc[k]||'#ffffff'}" onchange="DB.bc['${k}']=this.value;save()"><button class="ic" title="Quitar fondo" onclick="DB.bc['${k}']='';save();render()">✕</button></div>`).join('')}<button class="s" onclick="DB.hc={};DB.bc={};save();render()">Restablecer</button></div>
  <div class="box row"><button class="s" onclick="demo()">Cargar datos de demostración</button><button class="s" onclick="expJ()">Exportar respaldo</button><button class="s" onclick="delDemo()">Quitar demostración</button></div>`}};
-const INT=[['sheets','Google Sheets + Apps Script',[['url','URL del Apps Script (/exec)'],['sheetId','ID de la hoja'],['token','Token de acceso',1],['apiKey','API Key opcional (solo lectura)',1]]],['drive','Google Drive',[['folderId','ID de carpeta raíz FamilyWall']]],['gcal','Google Calendar (OAuth)',[['clientId','Client ID']]],['outlook','Outlook / Microsoft Graph (OAuth)',[['clientId','Client ID']]],['ics','Calendario por URL ICS',[['url','URL .ics']]],['gmaps','Google Maps',[['key','API Key (restringida)',1]]],['mapbox','Mapbox',[['key','Access Token',1]]],['off','Open Food Facts',[]],['spoon','Spoonacular',[['key','API Key',1]]],['edamam','Edamam',[['key','App ID / Key',1]]],['onesignal','OneSignal',[['appId','App ID']]],['firebase','Firebase',[['cfg','Config del proyecto']]]];
+const INT=[['sheets','Google Sheets + Apps Script',[['url','URL del Apps Script (/exec)'],['sheetId','ID de la hoja'],['token','Token de acceso',1],['apiKey','API Key opcional (solo lectura)',1]]],['drive','Google Drive',[['folderId','ID de carpeta raíz FamilyWall']]],['gcal','Google Calendar (OAuth)',[['clientId','Client ID']]],['outlook','Outlook / Microsoft Graph (OAuth)',[['clientId','Client ID']]],['ics','Calendario por URL ICS',[['url','URL .ics']]],['gmaps','Google Maps',[['key','API Key (restringida)',1]]],['mapbox','Mapbox',[['key','Access Token',1]]],['off','Open Food Facts',[]],['spoon','Spoonacular',[['key','API Key',1]]],['edamam','Edamam',[['key','App ID / Key',1]]],['onesignal','OneSignal',[['appId','App ID']]],['firebase','Firebase en vivo (Firestore)',[['cfg','Pega aquí el firebaseConfig de tu app web'],['email','Correo de este teléfono']]]];
 const ic=(id,k,v)=>{(DB.int[id]=DB.int[id]||{})[k]=v;if(k!=='on')DB.int[id].st='Configurado (sin probar)';save()};
 const rmI=id=>{if(confirm('¿Eliminar configuración?')){delete DB.int[id];save();render()}};
 async function tst(id){const c=DB.int[id]||{};let s;
  try{if(id==='sheets')await Sync.call('ping',{}),s='Conexión verificada';
   else if(id==='drive')await Sync.call('driveCheck',{folderId:c.folderId}),s='Carpeta verificada';
+  else if(id==='firebase'){await FB.connect(true);s=FB.ready?'Conectado: los cambios son en vivo':'No conectado'}
   else if(id==='onesignal'){await regDevice(1);const r=await Sync.call('testPush',{});s='Aviso de prueba enviado a '+r.sent+' teléfono(s)'}
   else if(id==='off'){const r=await fetch('https://world.openfoodfacts.org/api/v2/product/737628064502.json?fields=product_name');s=r.ok?'API pública disponible':'Error HTTP '+r.status}
   else s='Pendiente: esta integración requiere OAuth, plugin o backend; aún no se puede probar'}
@@ -237,7 +272,9 @@ function theme(){const d=DB.dark===null?matchMedia('(prefers-color-scheme:dark)'
 function render(){const v=S.v;$('#ti').textContent=(NAV.find(n=>n[0]===v)||[0,0,'Nuestro Hogar'])[2];
  $('#nav').innerHTML=NAV.map(([k,i,t])=>`<button class="${(v===k||(k==='more'&&!NAV.some(n=>n[0]===v)))?'on':''}" onclick="go('${k}')"><b>${i}</b>${t}</button>`).join('');
  $('#v').innerHTML=(V[v]||V.home)();status();thumbs()}
-theme();render();addEventListener('online',()=>Sync.c()&&sync());
+theme();render();addEventListener('online',()=>{FB.connect().catch(()=>{});Sync.c()&&sync(1);status()});addEventListener('offline',status);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){FB.connect().catch(()=>{});if(Sync.c()&&DB.q.length)sync(1)}});
+FB.connect().catch(()=>{});
 setTimeout(()=>regDevice().catch(()=>{}),2500);
-if(Sync.c()&&(DB.q.length||!DB.last||Date.now()-new Date(DB.last)>3e5))sync();
+if(Sync.c()&&(DB.q.length||!DB.last||Date.now()-new Date(DB.last)>3e5))sync(1);
 </script></body></html>
