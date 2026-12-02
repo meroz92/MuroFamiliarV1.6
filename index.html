@@ -54,7 +54,7 @@ function toast(t){const e=$('#toast');e.textContent=t;e.style.display='block';cl
 /* ============ ESTADO LOCAL ============ */
 let DB=(()=>{try{const d=JSON.parse(localStorage.getItem(KEY));if(d)return d}catch(e){}
  return{users:[{id:'u1',name:'Yo',color:'#2f80ed'},{id:'u2',name:'Esposa',color:'#e0568a'}],me:'u1',dark:null,data:{},q:[],int:{},last:null}})();
-DB.known=DB.known||{};DB.hc=DB.hc||{};DB.bc=DB.bc||{};
+DB.known=DB.known||{};DB.hc=DB.hc||{};DB.bc=DB.bc||{};DB.nq=DB.nq||[];
 function save(){try{localStorage.setItem(KEY,JSON.stringify(DB))}catch(e){toast('Almacenamiento lleno')}status()}
 /* Archivos (fotos/documentos) en IndexedDB: nunca en localStorage ni en Sheets */
 const IDB={p:null,open(){return this.p||(this.p=new Promise((a,b)=>{const r=indexedDB.open('nh_files',1);r.onupgradeneeded=()=>r.result.createObjectStore('f');r.onsuccess=()=>a(r.result);r.onerror=()=>b(r.error)}))},
@@ -93,14 +93,27 @@ function dleft(x){const o=occ(sp(x),today());if(!o)return '';const n=Math.round(
 const L=m=>DB.data[m]||(DB.data[m]=[]);
 function onDay(d){return[...L('events').filter(e=>occ(e,d)===d).map(e=>({...e,k:'e'})),...L('special').filter(e=>occ(sp(e),d)===d).map(e=>({...e,k:'s'}))]}
 /* ============ CRUD + COLA DE SINCRONIZACIÓN ============ */
-function enq(op,m,rec){fbq(op,m,rec);if(!Sync.c())return;DB.q=DB.q.filter(o=>!(o.id===rec.id&&o.sheet===M[m].s));DB.q.push({op,sheet:M[m].s,id:rec.id,rec:op==='delete'?null:rec,t:Date.now()});clearTimeout(enq.t);enq.t=setTimeout(()=>sync(1),3000)}
+/* ===== Aviso inmediato al otro teléfono: un aviso por cambio, sin esperar a Firebase ni a Sheets ===== */
+const NT={mute:0,act:'',isNew:false,t:''};
+function notifyChange(op,m,rec){const a=NT.act,nw=NT.isNew,tt=NT.t;NT.act='';NT.isNew=false;NT.t='';
+ if(NT.mute||DB.noti===false||!Sync.c()||rec.demo||!M[m])return;
+ const kind=op==='delete'?'delete':a||(nw?'add':'edit');
+ DB.nq.push({sheet:M[m].s,kind,title:String(rec.title||rec.name||rec.note||tt||'').slice(0,80),t:Date.now()});if(DB.nq.length>20)DB.nq.shift();save();flushNT()}
+const bulkNote=(m,txt)=>{NT.act='bulk';notifyChange('upsert',m,{title:txt})};
+async function flushNT(){if(flushNT.b||!DB.nq.length||!navigator.onLine||!Sync.c())return;flushNT.b=1;
+ try{while(DB.nq.length){const n=DB.nq[0];
+  if(Date.now()-n.t>6e5){DB.nq.shift();continue}
+  try{await Sync.call('notifyChange',n);DB.nq.shift();save()}
+  catch(e){if(e instanceof TypeError)break;DB.nq.shift();save();toast('Aviso no enviado: '+String(e.message).slice(0,80))}}}
+ finally{flushNT.b=0}}
+function enq(op,m,rec){notifyChange(op,m,rec);fbq(op,m,rec);if(!Sync.c())return;DB.q=DB.q.filter(o=>!(o.id===rec.id&&o.sheet===M[m].s));DB.q.push({op,sheet:M[m].s,id:rec.id,rec:op==='delete'?null:rec,t:Date.now()});clearTimeout(enq.t);enq.t=setTimeout(()=>sync(1),3000)}
 function upsert(m,rec){const l=L(m),i=l.findIndex(x=>x.id===rec.id),now=new Date().toISOString();let r=rec;
- if(i<0){rec.created=now;rec.by=DB.me;l.push(rec)}else r=Object.assign(l[i],rec);r.updated=now;enq('upsert',m,r);save();return r}
+ if(i<0){rec.created=now;rec.by=DB.me;l.push(rec)}else r=Object.assign(l[i],rec);r.updated=now;NT.isNew=i<0;enq('upsert',m,r);save();return r}
 async function del(m,id){const x=L(m).find(a=>a.id===id),dr=Object.values(x.files||{}).some(f=>f.driveId);if(!confirm('¿Eliminar este registro?'+(dr?' El archivo también se enviará a la papelera de Drive al sincronizar.':'')+' No se puede deshacer.'))return;
- for(const k in(x.files||{})){await IDB.del(id+':'+k);const f=x.files[k];if(f.driveId)DB.q.push({op:'deleteFile',sheet:'_Drive',id:f.driveId,rec:null,t:Date.now()})}DB.data[m]=L(m).filter(a=>a.id!==id);enq('delete',m,{id});save();render()}
+ for(const k in(x.files||{})){await IDB.del(id+':'+k);const f=x.files[k];if(f.driveId)DB.q.push({op:'deleteFile',sheet:'_Drive',id:f.driveId,rec:null,t:Date.now()})}DB.data[m]=L(m).filter(a=>a.id!==id);NT.t=x.title||x.name||x.note||'';enq('delete',m,{id});save();render()}
 function tog(m,id){const x=L(m).find(a=>a.id===id);x.done=!x.done;x.doneAt=x.done?today():'';
- if(m==='tasks'&&x.done&&x.rec&&x.rec!=='No'&&x.due){const n=occ({date:x.due,rec:x.rec},addD(x.due,1));upsert('tasks',{id:uid(),title:x.title,who:x.who,due:n,prio:x.prio,cat:x.cat,rec:x.rec})}
- upsert(m,x);render()}
+ if(m==='tasks'&&x.done&&x.rec&&x.rec!=='No'&&x.due){const n=occ({date:x.due,rec:x.rec},addD(x.due,1));NT.mute++;upsert('tasks',{id:uid(),title:x.title,who:x.who,due:n,prio:x.prio,cat:x.cat,rec:x.rec});NT.mute--}
+ NT.act=x.done?'done':'undone';upsert(m,x);render()}
 function openForm(m,id,pre){const d=M[m],x=id?L(m).find(a=>a.id===id):Object.assign({},pre);
  const h=d.f.map(([k,l,t,o,q])=>{const op=typeof o==='function'?o():o;let v=x[k]??(t==='sel'?op[0]:t==='who'?DB.me:t==='date'&&q?today():''),c;
   if(t==='sel')c=`<select name="${k}">${op.map(a=>`<option ${a==v?'selected':''}>${esc(a)}</option>`).join('')}</select>`;
@@ -131,7 +144,7 @@ const Sync={c(){const c=DB.int.sheets||{};return c.on&&c.url&&c.token?c:null},
  async pull(){const j=await this.call('pullAll',{});for(const m in M){const rs=(j.data||{})[M[m].s];if(!rs)continue;rs.forEach(r=>{DB.known[r.id]=1;const l=L(m),i=l.findIndex(a=>a.id===r.id);if(DB.q.some(o=>o.id===r.id))return;if(i<0)l.push(r);else if((r.updated||'')>(l[i].updated||''))l[i]=Object.assign(l[i],r)});const ids=new Set(rs.map(r=>r.id));DB.data[m]=L(m).filter(a=>ids.has(a.id)||!DB.known[a.id]||DB.q.some(o=>o.id===a.id))}DB.last=new Date().toISOString();save()}};
 const Drive={on(){const c=DB.int.drive;return Sync.c()&&c&&c.on&&c.folderId},
  async upload(b,name,sheet){const data=await new Promise(a=>{const r=new FileReader();r.onload=()=>a(r.result.split(',')[1]);r.readAsDataURL(b)});return Sync.call('uploadFile',{name,mime:b.type,folder:DB.int.drive.folderId,subfolder:sheet,data})}};
-function enqAll(){for(const m in M)L(m).forEach(r=>{if(!DB.known[r.id]&&!DB.q.some(o=>o.id===r.id))enq('upsert',m,r)})}
+function enqAll(){NT.mute++;try{for(const m in M)L(m).forEach(r=>{if(!DB.known[r.id]&&!DB.q.some(o=>o.id===r.id))enq('upsert',m,r)})}finally{NT.mute--}}
 /* Registra este teléfono (ID de suscripción de OneSignal) para que el otro reciba avisos. Requiere el puente JavaScript de Median. */
 async function regDevice(force){if(!Sync.c())return;
  if(!(window.median&&median.onesignal&&median.onesignal.onesignalInfo)){if(force)throw Error('No se detectó el puente de Median/OneSignal (solo funciona dentro de la app)');return}
@@ -240,7 +253,8 @@ guide(){return`<h2>Ubicación, notificaciones y Median.co</h2><div class="warn">
 int(){return`<h2>Integraciones</h2><div class="warn">Las credenciales se guardan solo en este dispositivo (localStorage no es almacenamiento seguro). En Median usa Secure Storage. No publiques claves en GitHub.</div>`+INT.map(([id,n,fs,t])=>{const c=DB.int[id]||{};return`<div class="box"><div class="row"><b class="sp">${n}</b><label style="margin:0"><input type="checkbox" ${c.on?'checked':''} onchange="ic('${id}','on',this.checked)"></label></div><small>${esc(c.st||'No configurado')}</small>${fs.map(([k,l,p])=>`<label>${l}<input ${p?'type="password"':''} value="${esc(c[k]||'')}" onchange="ic('${id}','${k}',this.value)"></label>`).join('')}<div class="row"><button class="s" onclick="tst('${id}')">Probar conexión</button><button class="s" onclick="rmI('${id}')">Eliminar</button></div></div>`}).join('')},
 cfg(){return`<h2>Ajustes</h2>${DB.users.map((u,i)=>`<div class="box"><b>Integrante ${i+1}</b><label>Nombre<input value="${esc(u.name)}" onchange="DB.users[${i}].name=this.value;save()"></label><label>Color<input type="color" value="${u.color}" onchange="DB.users[${i}].color=this.value;save()"></label></div>`).join('')}
  <div class="box"><label>Este teléfono es de<select onchange="DB.me=this.value;save();regDevice().catch(()=>{})">${DB.users.map(u=>`<option value="${u.id}" ${DB.me===u.id?'selected':''}>${esc(u.name)}</option>`).join('')}</select></label>
- <label>Tema<select onchange="DB.dark=this.value==='auto'?null:this.value==='d';save();theme()"><option value="auto">Automático</option><option value="l" ${DB.dark===false?'selected':''}>Claro</option><option value="d" ${DB.dark?'selected':''}>Oscuro</option></select></label></div>
+ <label>Tema<select onchange="DB.dark=this.value==='auto'?null:this.value==='d';save();theme()"><option value="auto">Automático</option><option value="l" ${DB.dark===false?'selected':''}>Claro</option><option value="d" ${DB.dark?'selected':''}>Oscuro</option></select></label>
+ <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" ${DB.noti===false?'':'checked'} onchange="DB.noti=this.checked;save()">Avisar al otro teléfono de mis cambios</label></div>
  <div class="box"><b>Colores del inicio</b><small style="display:block;color:var(--m)">Encabezado y fondo de cada sección</small>${SEC.map(([k,n])=>`<div class="row" style="margin:6px 0"><span class="sp">${n}</span><input type="color" style="width:46px;padding:2px" title="Encabezado" value="${DB.hc[k]||'#6b7280'}" onchange="DB.hc['${k}']=this.value;save()"><input type="color" style="width:46px;padding:2px" title="Fondo" value="${DB.bc[k]||'#ffffff'}" onchange="DB.bc['${k}']=this.value;save()"><button class="ic" title="Quitar fondo" onclick="DB.bc['${k}']='';save();render()">✕</button></div>`).join('')}<button class="s" onclick="DB.hc={};DB.bc={};save();render()">Restablecer</button></div>
  <div class="box row"><button class="s" onclick="demo()">Cargar datos de demostración</button><button class="s" onclick="expJ()">Exportar respaldo</button><button class="s" onclick="delDemo()">Quitar demostración</button></div>`}};
 const INT=[['sheets','Google Sheets + Apps Script',[['url','URL del Apps Script (/exec)'],['sheetId','ID de la hoja'],['token','Token de acceso',1],['apiKey','API Key opcional (solo lectura)',1]]],['drive','Google Drive',[['folderId','ID de carpeta raíz FamilyWall']]],['gcal','Google Calendar (OAuth)',[['clientId','Client ID']]],['outlook','Outlook / Microsoft Graph (OAuth)',[['clientId','Client ID']]],['ics','Calendario por URL ICS',[['url','URL .ics']]],['gmaps','Google Maps',[['key','API Key (restringida)',1]]],['mapbox','Mapbox',[['key','Access Token',1]]],['off','Open Food Facts',[]],['spoon','Spoonacular',[['key','API Key',1]]],['edamam','Edamam',[['key','App ID / Key',1]]],['onesignal','OneSignal',[['appId','App ID']]],['firebase','Firebase en vivo (Firestore)',[['cfg','Pega aquí el firebaseConfig de tu app web'],['email','Correo de este teléfono']]]];
@@ -259,21 +273,21 @@ async function tst(id){const c=DB.int[id]||{};let s;
 const mv=n=>{const c=S.cal;c.m+=n;if(c.m<0){c.m=11;c.y--}if(c.m>11){c.m=0;c.y++}render()};
 const mm=n=>{const d=new Date(+S.mo.slice(0,4),+S.mo.slice(5)-1+n,1);S.mo=iso(d).slice(0,7);render()};
 const newList=()=>{const n=prompt('Nombre de la nueva lista');if(n){S.list=n.trim();openForm('shop',null,{list:S.list})}};
-const renList=()=>{const n=prompt('Nuevo nombre de la lista',S.list);if(!n||!n.trim()||n.trim()===S.list)return;const o=S.list;S.list=n.trim();L('shop').filter(x=>(x.list||'Súper')===o).forEach(x=>{x.list=S.list;upsert('shop',x)});render()};
-const delList=()=>{const a=L('shop').filter(x=>(x.list||'Súper')===S.list);if(!confirm('¿Borrar la lista "'+S.list+'" y sus '+a.length+' productos (incluido el historial)?'))return;a.forEach(x=>enq('delete','shop',x));DB.data.shop=L('shop').filter(x=>!a.includes(x));S.list='';save();render()};
-const arch=()=>{L('shop').filter(x=>x.done&&!x.arch&&(S.all||(x.list||'Súper')===S.list)).forEach(x=>{x.arch=1;upsert('shop',x)});render()};
+const renList=()=>{const n=prompt('Nuevo nombre de la lista',S.list);if(!n||!n.trim()||n.trim()===S.list)return;const o=S.list;S.list=n.trim();NT.mute++;L('shop').filter(x=>(x.list||'Súper')===o).forEach(x=>{x.list=S.list;upsert('shop',x)});NT.mute--;bulkNote('shop','lista "'+o+'" ahora es "'+S.list+'"');render()};
+const delList=()=>{const a=L('shop').filter(x=>(x.list||'Súper')===S.list);if(!confirm('¿Borrar la lista "'+S.list+'" y sus '+a.length+' productos (incluido el historial)?'))return;NT.mute++;a.forEach(x=>enq('delete','shop',x));NT.mute--;bulkNote('shop','lista "'+S.list+'" eliminada');DB.data.shop=L('shop').filter(x=>!a.includes(x));S.list='';save();render()};
+const arch=()=>{const a=L('shop').filter(x=>x.done&&!x.arch&&(S.all||(x.list||'Súper')===S.list));NT.mute++;a.forEach(x=>{x.arch=1;upsert('shop',x)});NT.mute--;if(a.length)bulkNote('shop',a.length+' producto(s) archivado(s)');render()};
 const toShop=id=>{const m=L('meals').find(x=>x.id===id);const ls=(m.ing||'').split('\n').map(s=>s.trim()).filter(Boolean);if(!ls.length)return toast('Esta comida no tiene ingredientes');
- ls.forEach(n=>upsert('shop',{id:uid(),name:n,qty:'',list:S.list||'Súper',cat:'Despensa',done:false}));toast(ls.length+' ingredientes agregados a Compras')};
+ NT.mute++;ls.forEach(n=>upsert('shop',{id:uid(),name:n,qty:'',list:S.list||'Súper',cat:'Despensa',done:false}));NT.mute--;bulkNote('shop',ls.length+' ingrediente(s) agregado(s)');toast(ls.length+' ingredientes agregados a Compras')};
 const dup=id=>{const m=L('meals').find(x=>x.id===id),d=prompt('Duplicar al día (AAAA-MM-DD)',addD(m.date,1));if(d&&/^\d{4}-\d\d-\d\d$/.test(d)){upsert('meals',{...m,id:uid(),date:d,files:{}});render()}};
 function demo(){const t=today(),p=(m,r)=>upsert(m,{id:uid(),demo:1,...r});p('events',{title:'Cita médica',date:addD(t,2),time:'10:00',who:'both',cat:'Salud',rec:'No'});p('tasks',{title:'Sacar la basura',who:'u1',due:t,prio:'Media',cat:'Hogar',rec:'Semanal'});p('shop',{name:'Leche',qty:'2',list:'Súper',cat:'Lácteos'});p('exp',{type:'Gasto',amount:850,cat:'Supermercado',date:t,who:'u2',note:'Despensa'});p('special',{title:'Cumpleaños de ejemplo',date:addD(t,10),kind:'Cumpleaños',who:'u2'});render()}
-function delDemo(){Object.keys(DB.data).forEach(m=>DB.data[m].filter(x=>x.demo).forEach(x=>enq('delete',m,x)));Object.keys(DB.data).forEach(m=>DB.data[m]=DB.data[m].filter(x=>!x.demo));save();render()}
+function delDemo(){NT.mute++;Object.keys(DB.data).forEach(m=>DB.data[m].filter(x=>x.demo).forEach(x=>enq('delete',m,x)));NT.mute--;Object.keys(DB.data).forEach(m=>DB.data[m]=DB.data[m].filter(x=>!x.demo));save();render()}
 function expJ(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({...DB,int:{}},null,1)],{type:'application/json'}));a.download='respaldo-hogar.json';a.click()}
 function theme(){const d=DB.dark===null?matchMedia('(prefers-color-scheme:dark)').matches:DB.dark;document.documentElement.dataset.t=d?'d':'l'}
 function render(){const v=S.v;$('#ti').textContent=(NAV.find(n=>n[0]===v)||[0,0,'Nuestro Hogar'])[2];
  $('#nav').innerHTML=NAV.map(([k,i,t])=>`<button class="${(v===k||(k==='more'&&!NAV.some(n=>n[0]===v)))?'on':''}" onclick="go('${k}')"><b>${i}</b>${t}</button>`).join('');
  $('#v').innerHTML=(V[v]||V.home)();status();thumbs()}
-theme();render();addEventListener('online',()=>{FB.connect().catch(()=>{});Sync.c()&&sync(1);status()});addEventListener('offline',status);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden){FB.connect().catch(()=>{});if(Sync.c()&&DB.q.length)sync(1)}});
+theme();render();addEventListener('online',()=>{flushNT();FB.connect().catch(()=>{});Sync.c()&&sync(1);status()});addEventListener('offline',status);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){flushNT();FB.connect().catch(()=>{});if(Sync.c()&&DB.q.length)sync(1)}});
 FB.connect().catch(()=>{});
 setTimeout(()=>regDevice().catch(()=>{}),2500);
 if(Sync.c()&&(DB.q.length||!DB.last||Date.now()-new Date(DB.last)>3e5))sync(1);
