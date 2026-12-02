@@ -135,10 +135,10 @@ function enqAll(){for(const m in M)L(m).forEach(r=>{if(!DB.known[r.id]&&!DB.q.so
 /* Registra este teléfono (ID de suscripción de OneSignal) para que el otro reciba avisos. Requiere el puente JavaScript de Median. */
 async function regDevice(force){if(!Sync.c())return;
  if(!(window.median&&median.onesignal&&median.onesignal.onesignalInfo)){if(force)throw Error('No se detectó el puente de Median/OneSignal (solo funciona dentro de la app)');return}
- const i=await median.onesignal.onesignalInfo();
- if(!i||!i.oneSignalUserId){if(force)throw Error('Este teléfono aún no está suscrito: acepta el permiso de notificaciones');return}
- const k=DB.me+':'+i.oneSignalUserId;if(!force&&DB.dev===k)return;
- await Sync.call('registerDevice',{user:DB.me,name:uName(DB.me),subId:i.oneSignalUserId});DB.dev=k;save()}
+ const i=await median.onesignal.onesignalInfo(),sid=(i&&i.subscription&&i.subscription.id)||(i&&i.oneSignalUserId)||'';
+ if(!sid){if(force)throw Error('No se obtuvo el ID de suscripción de este teléfono. Datos recibidos: '+JSON.stringify(i||{}).slice(0,160));return}
+ const k=DB.me+':'+sid;if(!force&&DB.dev===k)return;
+ await Sync.call('registerDevice',{user:DB.me,name:uName(DB.me),subId:sid});DB.dev=k;save()}
 /* ============ NUBE EN VIVO: Firebase Firestore (opcional). Google Sheets queda como respaldo ============ */
 const fbOn=()=>{const c=DB.int.firebase;return!!(c&&c.on&&c.cfg)};
 const fbq=(op,m,rec)=>{if(!fbOn())return;if(FB.ready)FB[op==='delete'?'del':'set'](m,rec);else{DB.fq=(DB.fq||[]).filter(o=>o.id!==rec.id);DB.fq.push({op,m,id:rec.id,rec:op==='delete'?null:rec})}};
